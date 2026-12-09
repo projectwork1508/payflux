@@ -19,32 +19,54 @@ import time
 import base64
 import hmac
 import hashlib
+import tempfile
 import threading
 import requests
 from datetime import datetime, timezone
+from dotenv import load_dotenv
 from config import Config
 from database import get_db_connection
+
+try:
+    import fcntl
+    HAS_FCNTL = True
+except ImportError:
+    HAS_FCNTL = False
 
 
 class UdyogPayService:
     def __init__(self):
         self.txn_prefix = 'UD_'
-        self._tokens = {}  # {account_key: {'token': str, 'expires_at': float}}
+        self._tokens = {}  # {account_key: {'token': str, 'expires_at': float, 'client_id': str}}
+        self._last_auth_error = {}
         self._lock = threading.Lock()
+        self._token_cache_file = os.path.join(tempfile.gettempdir(), 'udyogpay_tokens_cache.json')
         self.reload_config()
 
+    @staticmethod
+    def _env_val(key, default=''):
+        val = os.getenv(key)
+        if val is not None and str(val).strip() != '':
+            return str(val).strip()
+        cfg_val = getattr(Config, key, default)
+        return str(cfg_val if cfg_val is not None else default).strip()
+
     def reload_config(self):
-        """Reload configuration for all UdyogPay accounts from Config / environment variables"""
+        """Reload configuration for all UdyogPay accounts from .env / Config"""
+        env_path = os.path.join(os.path.dirname(__file__), '.env')
+        if os.path.exists(env_path):
+            load_dotenv(env_path, override=True)
+
         self.accounts = {
             'udyogpay': {
                 'key': 'udyogpay',
                 'name': 'UdyogPay (Account 1 - Default)',
                 'pg_partner': 'UDYOGPAY',
-                'base_url': getattr(Config, 'UDYOGPAY_BASE_URL', os.getenv('UDYOGPAY_BASE_URL', 'https://payments.udyogpay.in')).rstrip('/'),
-                'merchant_id': getattr(Config, 'UDYOGPAY_MERCHANT_ID', os.getenv('UDYOGPAY_MERCHANT_ID', '')).strip(),
-                'client_id': getattr(Config, 'UDYOGPAY_CLIENT_ID', os.getenv('UDYOGPAY_CLIENT_ID', '')).strip(),
-                'client_secret': getattr(Config, 'UDYOGPAY_CLIENT_SECRET', os.getenv('UDYOGPAY_CLIENT_SECRET', '')).strip(),
-                'notice_signing_secret': getattr(Config, 'UDYOGPAY_NOTICE_SIGNING_SECRET', os.getenv('UDYOGPAY_NOTICE_SIGNING_SECRET', '')).strip(),
+                'base_url': self._env_val('UDYOGPAY_BASE_URL', 'https://payments.udyogpay.in').rstrip('/'),
+                'merchant_id': self._env_val('UDYOGPAY_MERCHANT_ID', ''),
+                'client_id': self._env_val('UDYOGPAY_CLIENT_ID', ''),
+                'client_secret': self._env_val('UDYOGPAY_CLIENT_SECRET', ''),
+                'notice_signing_secret': self._env_val('UDYOGPAY_NOTICE_SIGNING_SECRET', ''),
                 'merchant_ids': [],
                 'callback_endpoint': '/api/callback/udyogpay/payin'
             },
@@ -52,13 +74,13 @@ class UdyogPayService:
                 'key': 'udyogpay2',
                 'name': 'UdyogPay 2 (Account 2)',
                 'pg_partner': 'UDYOGPAY',
-                'base_url': getattr(Config, 'UDYOGPAY2_BASE_URL', os.getenv('UDYOGPAY2_BASE_URL', 'https://payments.udyogpay.in')).rstrip('/'),
-                'merchant_id': getattr(Config, 'UDYOGPAY2_MERCHANT_ID', os.getenv('UDYOGPAY2_MERCHANT_ID', '')).strip(),
-                'client_id': getattr(Config, 'UDYOGPAY2_CLIENT_ID', os.getenv('UDYOGPAY2_CLIENT_ID', '')).strip(),
-                'client_secret': getattr(Config, 'UDYOGPAY2_CLIENT_SECRET', os.getenv('UDYOGPAY2_CLIENT_SECRET', '')).strip(),
-                'notice_signing_secret': getattr(Config, 'UDYOGPAY2_NOTICE_SIGNING_SECRET', os.getenv('UDYOGPAY2_NOTICE_SIGNING_SECRET', '')).strip(),
+                'base_url': self._env_val('UDYOGPAY2_BASE_URL', 'https://payments.udyogpay.in').rstrip('/'),
+                'merchant_id': self._env_val('UDYOGPAY2_MERCHANT_ID', ''),
+                'client_id': self._env_val('UDYOGPAY2_CLIENT_ID', ''),
+                'client_secret': self._env_val('UDYOGPAY2_CLIENT_SECRET', ''),
+                'notice_signing_secret': self._env_val('UDYOGPAY2_NOTICE_SIGNING_SECRET', ''),
                 'merchant_ids': [
-                    m.strip() for m in getattr(Config, 'UDYOGPAY2_MERCHANT_IDS', os.getenv('UDYOGPAY2_MERCHANT_IDS', os.getenv('UDYOGPAY2_MERCHANT_ID_PAYFLUX', ''))).split(',')
+                    m.strip() for m in (self._env_val('UDYOGPAY2_MERCHANT_IDS', '') or self._env_val('UDYOGPAY2_MERCHANT_ID_PAYFLUX', '')).split(',')
                     if m.strip()
                 ],
                 'callback_endpoint': '/api/callback/udyogpay2/payin'
@@ -67,13 +89,13 @@ class UdyogPayService:
                 'key': 'udyogpay3',
                 'name': 'UdyogPay 3 (Account 3)',
                 'pg_partner': 'UDYOGPAY',
-                'base_url': getattr(Config, 'UDYOGPAY3_BASE_URL', os.getenv('UDYOGPAY3_BASE_URL', 'https://payments.udyogpay.in')).rstrip('/'),
-                'merchant_id': getattr(Config, 'UDYOGPAY3_MERCHANT_ID', os.getenv('UDYOGPAY3_MERCHANT_ID', '')).strip(),
-                'client_id': getattr(Config, 'UDYOGPAY3_CLIENT_ID', os.getenv('UDYOGPAY3_CLIENT_ID', '')).strip(),
-                'client_secret': getattr(Config, 'UDYOGPAY3_CLIENT_SECRET', os.getenv('UDYOGPAY3_CLIENT_SECRET', '')).strip(),
-                'notice_signing_secret': getattr(Config, 'UDYOGPAY3_NOTICE_SIGNING_SECRET', os.getenv('UDYOGPAY3_NOTICE_SIGNING_SECRET', '')).strip(),
+                'base_url': self._env_val('UDYOGPAY3_BASE_URL', 'https://payments.udyogpay.in').rstrip('/'),
+                'merchant_id': self._env_val('UDYOGPAY3_MERCHANT_ID', ''),
+                'client_id': self._env_val('UDYOGPAY3_CLIENT_ID', ''),
+                'client_secret': self._env_val('UDYOGPAY3_CLIENT_SECRET', ''),
+                'notice_signing_secret': self._env_val('UDYOGPAY3_NOTICE_SIGNING_SECRET', ''),
                 'merchant_ids': [
-                    m.strip() for m in getattr(Config, 'UDYOGPAY3_MERCHANT_IDS', os.getenv('UDYOGPAY3_MERCHANT_IDS', os.getenv('UDYOGPAY3_MERCHANT_ID_PAYFLUX', ''))).split(',')
+                    m.strip() for m in (self._env_val('UDYOGPAY3_MERCHANT_IDS', '') or self._env_val('UDYOGPAY3_MERCHANT_ID_PAYFLUX', '')).split(',')
                     if m.strip()
                 ],
                 'callback_endpoint': '/api/callback/udyogpay3/payin'
@@ -82,13 +104,13 @@ class UdyogPayService:
                 'key': 'udyogpay4',
                 'name': 'UdyogPay 4 (Account 4)',
                 'pg_partner': 'UDYOGPAY',
-                'base_url': getattr(Config, 'UDYOGPAY4_BASE_URL', os.getenv('UDYOGPAY4_BASE_URL', 'https://payments.udyogpay.in')).rstrip('/'),
-                'merchant_id': getattr(Config, 'UDYOGPAY4_MERCHANT_ID', os.getenv('UDYOGPAY4_MERCHANT_ID', '')).strip(),
-                'client_id': getattr(Config, 'UDYOGPAY4_CLIENT_ID', os.getenv('UDYOGPAY4_CLIENT_ID', '')).strip(),
-                'client_secret': getattr(Config, 'UDYOGPAY4_CLIENT_SECRET', os.getenv('UDYOGPAY4_CLIENT_SECRET', '')).strip(),
-                'notice_signing_secret': getattr(Config, 'UDYOGPAY4_NOTICE_SIGNING_SECRET', os.getenv('UDYOGPAY4_NOTICE_SIGNING_SECRET', '')).strip(),
+                'base_url': self._env_val('UDYOGPAY4_BASE_URL', 'https://payments.udyogpay.in').rstrip('/'),
+                'merchant_id': self._env_val('UDYOGPAY4_MERCHANT_ID', ''),
+                'client_id': self._env_val('UDYOGPAY4_CLIENT_ID', ''),
+                'client_secret': self._env_val('UDYOGPAY4_CLIENT_SECRET', ''),
+                'notice_signing_secret': self._env_val('UDYOGPAY4_NOTICE_SIGNING_SECRET', ''),
                 'merchant_ids': [
-                    m.strip() for m in getattr(Config, 'UDYOGPAY4_MERCHANT_IDS', os.getenv('UDYOGPAY4_MERCHANT_IDS', os.getenv('UDYOGPAY4_MERCHANT_ID_PAYFLUX', ''))).split(',')
+                    m.strip() for m in (self._env_val('UDYOGPAY4_MERCHANT_IDS', '') or self._env_val('UDYOGPAY4_MERCHANT_ID_PAYFLUX', '')).split(',')
                     if m.strip()
                 ],
                 'callback_endpoint': '/api/callback/udyogpay4/payin'
@@ -97,13 +119,13 @@ class UdyogPayService:
                 'key': 'udyogpay5',
                 'name': 'UdyogPay 5 (Account 5)',
                 'pg_partner': 'UDYOGPAY',
-                'base_url': getattr(Config, 'UDYOGPAY5_BASE_URL', os.getenv('UDYOGPAY5_BASE_URL', 'https://payments.udyogpay.in')).rstrip('/'),
-                'merchant_id': getattr(Config, 'UDYOGPAY5_MERCHANT_ID', os.getenv('UDYOGPAY5_MERCHANT_ID', '')).strip(),
-                'client_id': getattr(Config, 'UDYOGPAY5_CLIENT_ID', os.getenv('UDYOGPAY5_CLIENT_ID', '')).strip(),
-                'client_secret': getattr(Config, 'UDYOGPAY5_CLIENT_SECRET', os.getenv('UDYOGPAY5_CLIENT_SECRET', '')).strip(),
-                'notice_signing_secret': getattr(Config, 'UDYOGPAY5_NOTICE_SIGNING_SECRET', os.getenv('UDYOGPAY5_NOTICE_SIGNING_SECRET', '')).strip(),
+                'base_url': self._env_val('UDYOGPAY5_BASE_URL', 'https://payments.udyogpay.in').rstrip('/'),
+                'merchant_id': self._env_val('UDYOGPAY5_MERCHANT_ID', ''),
+                'client_id': self._env_val('UDYOGPAY5_CLIENT_ID', ''),
+                'client_secret': self._env_val('UDYOGPAY5_CLIENT_SECRET', ''),
+                'notice_signing_secret': self._env_val('UDYOGPAY5_NOTICE_SIGNING_SECRET', ''),
                 'merchant_ids': [
-                    m.strip() for m in getattr(Config, 'UDYOGPAY5_MERCHANT_IDS', os.getenv('UDYOGPAY5_MERCHANT_IDS', os.getenv('UDYOGPAY5_MERCHANT_ID_PAYFLUX', ''))).split(',')
+                    m.strip() for m in (self._env_val('UDYOGPAY5_MERCHANT_IDS', '') or self._env_val('UDYOGPAY5_MERCHANT_ID_PAYFLUX', '')).split(',')
                     if m.strip()
                 ],
                 'callback_endpoint': '/api/callback/udyogpay5/payin'
@@ -155,33 +177,82 @@ class UdyogPayService:
 
         return self.accounts['udyogpay']
 
+    def _read_shared_token(self, key, client_id):
+        """Read valid token shared across Gunicorn workers from temp cache file."""
+        try:
+            if not os.path.exists(self._token_cache_file):
+                return None
+            with open(self._token_cache_file, 'r', encoding='utf-8') as f:
+                data = json.load(f)
+            entry = data.get(key)
+            if (
+                isinstance(entry, dict)
+                and entry.get('client_id') == client_id
+                and entry.get('token')
+                and (entry.get('expires_at', 0) - time.time()) > 60
+            ):
+                return entry
+        except Exception:
+            pass
+        return None
+
+    def _write_shared_token(self, key, entry):
+        """Persist valid token to shared cache file so multiple workers reuse it."""
+        try:
+            data = {}
+            if os.path.exists(self._token_cache_file):
+                try:
+                    with open(self._token_cache_file, 'r', encoding='utf-8') as f:
+                        data = json.load(f) or {}
+                except Exception:
+                    data = {}
+            data[key] = entry
+            tmp_file = f"{self._token_cache_file}.{os.getpid()}.tmp"
+            with open(tmp_file, 'w', encoding='utf-8') as f:
+                json.dump(data, f)
+            os.replace(tmp_file, self._token_cache_file)
+        except Exception:
+            pass
+
     def get_access_token(self, account_key='udyogpay', force_refresh=False):
         """
-        Get cached access token or request a new one for specific UdyogPay account
+        Get cached access token (shared across workers) or request a new one for specific UdyogPay account
         POST /api/v2/auth/token
         """
         self.reload_config()
         acc = self.accounts.get(account_key, self.accounts['udyogpay'])
         key = acc['key']
+        client_id = acc['client_id']
+        client_secret = acc['client_secret']
+        base_url = acc['base_url']
+
+        if not client_id or not client_secret:
+            err_msg = f"Client ID or Client Secret not configured in .env for {key}"
+            self._last_auth_error[key] = err_msg
+            print(f"❌ UdyogPay ({key}) Error: {err_msg}")
+            return None
 
         now = time.time()
         cached = self._tokens.get(key)
-        # Return cached token if valid with at least 60s buffer
-        if not force_refresh and cached and (cached['expires_at'] - now) > 60:
+        if not force_refresh and cached and cached.get('client_id') == client_id and (cached['expires_at'] - now) > 60:
             return cached['token']
+
+        if not force_refresh:
+            shared = self._read_shared_token(key, client_id)
+            if shared:
+                self._tokens[key] = shared
+                return shared['token']
 
         with self._lock:
             cached = self._tokens.get(key)
-            if not force_refresh and cached and (cached['expires_at'] - time.time()) > 60:
+            if not force_refresh and cached and cached.get('client_id') == client_id and (cached['expires_at'] - time.time()) > 60:
                 return cached['token']
 
-            client_id = acc['client_id']
-            client_secret = acc['client_secret']
-            base_url = acc['base_url']
-
-            if not client_id or not client_secret:
-                print(f"❌ UdyogPay ({key}) Error: Client ID or Client Secret is not configured in .env")
-                return None
+            if not force_refresh:
+                shared = self._read_shared_token(key, client_id)
+                if shared:
+                    self._tokens[key] = shared
+                    return shared['token']
 
             url = f"{base_url}/api/v2/auth/token"
             headers = {'Content-Type': 'application/json'}
@@ -191,25 +262,48 @@ class UdyogPayService:
             }
 
             try:
-                print(f"🔑 Requesting new UdyogPay ({key}) token from: {url}")
+                print(f"🔑 Requesting new UdyogPay ({key}) token from: {url} (clientId={client_id[:12]}...)")
                 response = requests.post(url, json=body, headers=headers, timeout=20)
 
                 if response.status_code != 200:
-                    print(f"❌ Failed to get UdyogPay ({key}) token: HTTP {response.status_code} - {response.text}")
+                    detail = response.text
+                    try:
+                        err_json = response.json()
+                        code = err_json.get('code', '')
+                        msg = err_json.get('error') or err_json.get('message') or response.text
+                        detail = f"{code}: {msg}".strip(": ")
+                    except Exception:
+                        pass
+                    if response.status_code == 429 and response.headers.get('Retry-After'):
+                        detail = f"{detail} (Retry-After: {response.headers.get('Retry-After')}s)"
+                    err_msg = f"HTTP {response.status_code} ({detail})"
+                    self._last_auth_error[key] = err_msg
+                    print(f"❌ Failed to get UdyogPay ({key}) token: {err_msg}")
                     return None
 
                 data = response.json()
                 token = data.get('accessToken')
-                expires_in = int(data.get('expiresIn', 900))
+                if not token:
+                    err_msg = f"Missing accessToken in response: {response.text[:200]}"
+                    self._last_auth_error[key] = err_msg
+                    print(f"❌ Failed to get UdyogPay ({key}) token: {err_msg}")
+                    return None
 
-                self._tokens[key] = {
+                expires_in = int(data.get('expiresIn', 900))
+                entry = {
                     'token': token,
-                    'expires_at': time.time() + expires_in
+                    'expires_at': time.time() + expires_in,
+                    'client_id': client_id
                 }
+                self._tokens[key] = entry
+                self._write_shared_token(key, entry)
+                self._last_auth_error.pop(key, None)
                 print(f"✓ UdyogPay ({key}) token generated successfully (expires in {expires_in}s)")
                 return token
 
             except Exception as e:
+                err_msg = f"Connection error: {str(e)}"
+                self._last_auth_error[key] = err_msg
                 print(f"❌ UdyogPay ({key}) token request error: {e}")
                 return None
 
@@ -339,10 +433,14 @@ class UdyogPayService:
                     base_url = getattr(Config, 'API_BASE_URL', getattr(Config, 'BACKEND_URL', 'https://api.payflux.online')).rstrip('/')
                     callback_url = f"{base_url}{profile['callback_endpoint']}"
 
+                if not profile['merchant_id']:
+                    return {'success': False, 'message': f'UdyogPay ({account_key}) Merchant ID is not configured in .env'}
+
                 # Obtain access token for this specific account
                 token = self.get_access_token(account_key=account_key)
                 if not token:
-                    return {'success': False, 'message': f'Failed to authenticate with UdyogPay ({account_key})'}
+                    reason = self._last_auth_error.get(account_key) or 'Check credentials or IP rate limit'
+                    return {'success': False, 'message': f'Failed to authenticate with UdyogPay ({account_key}): {reason}'}
 
                 # Build UdyogPay create payload
                 metadata = {
@@ -507,7 +605,8 @@ class UdyogPayService:
 
         token = self.get_access_token(account_key=resolved_key)
         if not token:
-            return {'success': False, 'message': f'Failed to authenticate with UdyogPay ({resolved_key})'}
+            reason = self._last_auth_error.get(resolved_key) or 'Check credentials'
+            return {'success': False, 'message': f'Failed to authenticate with UdyogPay ({resolved_key}): {reason}'}
 
         url = f"{profile['base_url']}/api/v2/payments/merchant/{profile['merchant_id']}/order/{merchant_order_id}"
         headers = {'Authorization': f"Bearer {token}"}

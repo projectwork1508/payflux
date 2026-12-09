@@ -6,34 +6,34 @@ bind = "0.0.0.0:5000"
 backlog = 2048
 
 # Worker processes
-# For c7i.flex large (2 vCPU): 2 * 2 + 1 = 5 workers
-workers = multiprocessing.cpu_count() * 2 + 1
+workers = 11
 worker_class = "gevent"  # Use gevent for async I/O
 worker_connections = 1000
-max_requests = 1000  # Restart workers after 1000 requests (prevent memory leaks)
-max_requests_jitter = 50
-timeout = 60  # 60 seconds for external API calls
+max_requests = 2000  # Restart workers after 2000 requests (prevent memory leaks)
+max_requests_jitter = 100
+timeout = 90  # 90 seconds for external API calls
 keepalive = 5
 
 # Logging
-log_dir = "/var/log/moneyone"
+log_dir = "/var/log/payflux"
 os.makedirs(log_dir, exist_ok=True)
-accesslog = "-"  # Log to stdout (terminal)
-errorlog = "-"   # Log to stderr (terminal)
-loglevel = "debug"  # Changed from "info" to "debug" for more detailed logs
+accesslog = "/var/log/payflux/access.log"
+errorlog = "/var/log/payflux/error.log"
+loglevel = "info"
 # Detailed access log format with IP, method, path, status, response time
 access_log_format = '%(t)s | IP: %(h)s | %(m)s %(U)s%(q)s | Status: %(s)s | Size: %(B)s | Time: %(M)sms | Referrer: "%(f)s" | User-Agent: "%(a)s"'
 
 # Server mechanics
 daemon = False
-pidfile = "/var/run/moneyone-api.pid"
+pidfile = "/run/payflux/payflux-api.pid"
 umask = 0
 user = None
 group = None
 tmp_upload_dir = None
 
 # Performance
-preload_app = True  # Load app before forking workers (saves memory)
+# IMPORTANT: Must be False with gevent so workers call monkey.patch_all() BEFORE importing app/ssl/requests
+preload_app = False
 
 # Server hooks
 def on_starting(server):
